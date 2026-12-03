@@ -1,0 +1,75 @@
+name: Build vcam .deb (iOS 16.x)
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      scheme:
+        description: "Esquema do pacote (rootless = Dopamine/palera1n rootless, rootful = palera1n rootful)"
+        type: choice
+        options: [rootless, rootful]
+        default: rootless
+
+env:
+  # SDK usado para compilar; o Makefile do repo usa 16.5 e o deployment target 16.5 roda no 16.6.
+  IOS_SDK: "16.5"
+  SCHEME: ${{ github.event.inputs.scheme || 'rootless' }}
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Instalar dependencias (ldid, dpkg, GNU make)
+        run: |
+          brew install ldid dpkg make
+          echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
+
+      - name: Instalar Theos
+        run: |
+          git clone --recursive --depth 1 https://github.com/theos/theos.git "$HOME/theos"
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+
+      - name: Baixar iPhoneOS SDK
+        run: |
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks.git /tmp/sdks
+          cd /tmp/sdks
+          git sparse-checkout set "iPhoneOS${IOS_SDK}.sdk"
+          if [ ! -d "iPhoneOS${IOS_SDK}.sdk" ]; then
+            echo "SDK iPhoneOS${IOS_SDK}.sdk nao existe em theos/sdks; SDKs disponiveis:"
+            git ls-tree --name-only HEAD
+            exit 1
+          fi
+          mkdir -p "$THEOS/sdks"
+          cp -R "iPhoneOS${IOS_SDK}.sdk" "$THEOS/sdks/"
+
+      - name: Compilar .deb
+        run: |
+          make clean package FINALPACKAGE=1 \
+            THEOS_PACKAGE_SCHEME="${SCHEME}" \
+            TARGET="iphone:clang:${IOS_SDK}:16.0"
+          ls -la packages/
+
+      - name: Verificar pacote
+        run: |
+          deb=$(ls packages/*.deb | head -n1)
+          dpkg-deb -I "$deb"
+          dpkg-deb -c "$deb"
+
+      - name: Enviar artefato
+        uses: actions/upload-artifact@v4
+        with:
+          name: vcam-deb-${{ env.SCHEME }}
+          path: packages/*.deb
+          if-no-files-found: error
+
+      - name: Publicar release (tags v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: packages/*.deb
